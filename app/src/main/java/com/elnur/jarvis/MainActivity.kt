@@ -3,12 +3,9 @@ private fun openAppCommand(message: String): Boolean {
         .replace("ё", "е")
         .replace(Regex("[,!?.,]"), "")
         .trim()
-
-    val match = Regex(
-        "^(?:джарвис\\s+)?(?:открой|открывай|запусти|включи)\\s+(.+)$"
-    ).find(command) ?: return false
-
-    val target = match.groupValues[1].trim()
+        .removePrefix("джарвис ")
+        .removePrefix("jarvis ")
+        .trim()
 
     val aliases = mapOf(
         "youtube" to "com.google.android.youtube",
@@ -28,6 +25,29 @@ private fun openAppCommand(message: String): Boolean {
         "роблокс" to "com.roblox.client"
     )
 
+    val prefixes = listOf(
+        "открой ", "открывай ", "запусти ", "включи ",
+        "open ", "launch ", "start "
+    )
+
+    var target = command
+    var isCommand = false
+
+    for (prefix in prefixes) {
+        if (target.startsWith(prefix)) {
+            target = target.removePrefix(prefix).trim()
+            isCommand = true
+            break
+        }
+    }
+
+    if (target.endsWith(" аш")) {
+        target = target.removeSuffix(" аш").trim()
+        isCommand = true
+    }
+
+    if (!isCommand || target.isBlank()) return false
+
     val packageName = aliases[target]
 
     if (packageName == null) {
@@ -39,18 +59,19 @@ private fun openAppCommand(message: String): Boolean {
         packageManager.getLaunchIntentForPackage(packageName)
 
     if (launchIntent == null) {
-        speakText("Приложение не найдено или недоступно")
+        speakText("Приложение не установлено")
         return true
     }
 
-    try {
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivity(launchIntent)
-        replyText.text = "ОТКРЫТО: $target"
-        speakText("Открываю $target")
-    } catch (e: Exception) {
-        replyText.text = "Не удалось открыть $target"
-    }
+    replyText.text = "ОТКРЫВАЮ: $target"
+
+    handler.postDelayed({
+        try {
+            startActivity(launchIntent)
+        } catch (_: Exception) {
+            replyText.text = "НЕ УДАЛОСЬ ОТКРЫТЬ"
+        }
+    }, 500)
 
     return true
 }
