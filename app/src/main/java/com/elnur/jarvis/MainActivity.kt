@@ -1,15 +1,22 @@
 package com.elnur.jarvis
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -17,7 +24,6 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
@@ -33,19 +39,24 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     companion object {
         private const val SERVER_URL = "https://jarvis-backend-production-7e2f9c5d.up.railway.app"
-        private const val REQUEST_SPEECH = 200
         private const val REQUEST_PHOTO = 100
+        private const val REQUEST_MIC_PERMISSION = 201
     }
 
     private lateinit var root: LinearLayout
-    private lateinit var statusText: TextView
     private lateinit var replyText: TextView
     private lateinit var input: EditText
     private lateinit var reactor: ReactorView
+    private lateinit var voiceButton: Button
+
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var busy = false
+    private var liveMode = false
+    private var listening = false
+    private var speechRecognizer: SpeechRecognizer? = null
 
+    private val handler = Handler(Looper.getMainLooper())
     private val bg = 0xFF03090E.toInt()
     private val panel = 0xFF071923.toInt()
     private val cyan = 0xFF00E5FF.toInt()
@@ -56,14 +67,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onCreate(savedInstanceState)
         window.statusBarColor = bg
         window.navigationBarColor = bg
-        window.setFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        )
         tts = TextToSpeech(this, this)
         buildInterface()
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
 
     private fun buildInterface() {
         root = LinearLayout(this).apply {
@@ -93,8 +106,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         header.addView(live)
         root.addView(header)
 
-        val line = View(this).apply { setBackgroundColor(0xFF124252.toInt()) }
-        root.addView(line, LinearLayout.LayoutParams(-1, dp(1)))
+        root.addView(View(this).apply {
+            setBackgroundColor(0xFF124252.toInt())
+        }, LinearLayout.LayoutParams(-1, dp(1)))
 
         val sub = TextView(this).apply {
             text = "PERSONAL ARTIFICIAL INTELLIGENCE"
@@ -121,6 +135,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setTextColor(cyan)
         }
         systemPanel.addView(panelTitle)
+
         replyText = TextView(this).apply {
             text = "Система готова. Чем могу помочь?"
             textSize = 16f
@@ -141,32 +156,33 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(dp(12), 0, dp(12), 0)
             setBackgroundColor(0xFF0A202B.toInt())
         }
-        val inputParams = LinearLayout.LayoutParams(-1, dp(50))
-        inputParams.topMargin = dp(12)
-        root.addView(input, inputParams)
+        root.addView(input, LinearLayout.LayoutParams(-1, dp(50)).apply {
+            topMargin = dp(12)
+        })
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
         val send = makeButton("SEND", true)
-        val speak = makeButton("VOICE", false)
+        voiceButton = makeButton("ГОВОРИТЬ", false)
         val photo = makeButton("PHOTO", false)
+
         actions.addView(send, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(5) })
-        actions.addView(speak, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(5) })
+        actions.addView(voiceButton, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(5) })
         actions.addView(photo, LinearLayout.LayoutParams(0, dp(48), 1f))
-        val actionParams = LinearLayout.LayoutParams(-1, dp(48))
-        actionParams.topMargin = dp(8)
-        root.addView(actions, actionParams)
+        root.addView(actions, LinearLayout.LayoutParams(-1, dp(48)).apply {
+            topMargin = dp(8)
+        })
 
         val check = makeButton("CHECK SERVER STATUS", false)
-        val checkParams = LinearLayout.LayoutParams(-1, dp(42))
-        checkParams.topMargin = dp(7)
-        root.addView(check, checkParams)
+        root.addView(check, LinearLayout.LayoutParams(-1, dp(42)).apply {
+            topMargin = dp(7)
+        })
 
         send.setOnClickListener { sendMessage() }
         input.setOnEditorActionListener { _, _, _ -> sendMessage(); true }
-        speak.setOnClickListener { startVoiceInput() }
+        voiceButton.setOnClickListener { toggleLiveConversation() }
         photo.setOnClickListener { choosePhoto() }
         check.setOnClickListener { checkServer() }
 
@@ -188,12 +204,127 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun setBusy(value: Boolean) {
         busy = value
-        statusTextOrNull(value)
         reactor.setMood(if (value) ReactorView.MOOD_THINKING else ReactorView.MOOD_IDLE)
     }
 
-    private fun statusTextOrNull(value: Boolean) {
-        // Header status is intentionally compact; reactor communicates activity.
+    private fun toggleLiveConversation() {
+        if (liveMode) {
+            stopLiveConversation()
+        } else {
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                Toast.makeText(this, "Распознавание речи недоступно на этом устройстве", Toast.LENGTH_LONG).show()
+                return
+            }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_PERMISSION)
+                return
+            }
+            startLiveConversation()
+        }
+    }
+
+    private fun startLiveConversation() {
+        liveMode = true
+        voiceButton.text = "СТОП"
+        replyText.text = "СЛУШАЮ... ГОВОРИТЕ"
+        reactor.setMood(ReactorView.MOOD_INTEREST)
+
+        if (speechRecognizer == null) {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).also { recognizer ->
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        listening = true
+                        if (liveMode && !busy) replyText.text = "СЛУШАЮ... ГОВОРИТЕ"
+                    }
+
+                    override fun onBeginningOfSpeech() {
+                        reactor.setMood(ReactorView.MOOD_INTEREST)
+                    }
+
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {
+                        listening = false
+                    }
+
+                    override fun onError(error: Int) {
+                        listening = false
+                        if (liveMode && !busy) {
+                            handler.postDelayed({ startListeningAgain() }, 700)
+                        }
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        listening = false
+                        val spoken = results
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                        if (!spoken.isNullOrBlank() && liveMode) {
+                            input.setText(spoken)
+                            sendMessage()
+                        } else if (liveMode && !busy) {
+                            startListeningAgain()
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+        }
+        startListeningAgain()
+    }
+
+    private fun startListeningAgain() {
+        if (!liveMode || busy || listening) return
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                // На совместимых устройствах разрешает автоматическое определение языка.
+                putExtra("android.speech.extra.LANGUAGE_DETECTION_ALLOWED", true)
+                putExtra("android.speech.extra.ENABLE_LANGUAGE_SWITCH", true)
+            }
+            speechRecognizer?.startListening(intent)
+        } catch (e: Exception) {
+            listening = false
+            if (liveMode) {
+                replyText.text = "Не удалось включить микрофон. Проверь разрешение."
+                stopLiveConversation()
+            }
+        }
+    }
+
+    private fun stopLiveConversation() {
+        liveMode = false
+        listening = false
+        handler.removeCallbacksAndMessages(null)
+        try {
+            speechRecognizer?.stopListening()
+            speechRecognizer?.cancel()
+        } catch (_: Exception) {}
+        tts?.stop()
+        voiceButton.text = "ГОВОРИТЬ"
+        replyText.text = "Голосовой разговор остановлен."
+        reactor.setMood(ReactorView.MOOD_IDLE)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_MIC_PERMISSION) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startLiveConversation()
+            } else {
+                Toast.makeText(this, "Нужно разрешить доступ к микрофону", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun sendMessage() {
@@ -202,6 +333,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         input.setText("")
         replyText.text = "ЗАПРОС ОБРАБАТЫВАЕТСЯ..."
         setBusy(true)
+
         thread {
             try {
                 val conn = (URL("$SERVER_URL/chat").openConnection() as HttpURLConnection).apply {
@@ -218,7 +350,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 val body = stream.bufferedReader().use { it.readText() }
                 conn.disconnect()
                 val json = JSONObject(body)
-                val answer = json.optString("reply", json.optString("response", "Сервер вернул пустой ответ."))
+                val answer = json.optString(
+                    "reply",
+                    json.optString("response", "Сервер вернул пустой ответ.")
+                )
                 runOnUiThread {
                     replyText.text = answer
                     setBusy(false)
@@ -230,6 +365,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     replyText.text = "Не удалось подключиться к серверу.\nПроверь интернет и адрес Railway."
                     setBusy(false)
                     reactor.setMood(ReactorView.MOOD_WARNING)
+                    if (liveMode) handler.postDelayed({ startListeningAgain() }, 900)
                 }
             }
         }
@@ -245,11 +381,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     readTimeout = 12000
                 }
                 val code = conn.responseCode
-                val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
                     .bufferedReader().use { it.readText() }
                 conn.disconnect()
                 runOnUiThread {
-                    replyText.text = if (code in 200..299) "СЕРВЕР ONLINE\n$text" else "СЕРВЕР ОТВЕТИЛ: $code\n$text"
+                    replyText.text = if (code in 200..299) "СЕРВЕР ONLINE\n$body" else "СЕРВЕР ОТВЕТИЛ: $code\n$body"
                     reactor.setMood(if (code in 200..299) ReactorView.MOOD_HAPPY else ReactorView.MOOD_WARNING)
                 }
             } catch (e: Exception) {
@@ -258,19 +394,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     reactor.setMood(ReactorView.MOOD_WARNING)
                 }
             }
-        }
-    }
-
-    private fun startVoiceInput() {
-        try {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажите команду для JARVIS")
-            }
-            startActivityForResult(intent, REQUEST_SPEECH)
-        } catch (e: Exception) {
-            Toast.makeText(this, "Голосовой ввод недоступен", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -286,20 +409,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null) return
-        when (requestCode) {
-            REQUEST_SPEECH -> {
-                val spoken = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-                if (!spoken.isNullOrBlank()) {
-                    input.setText(spoken)
-                    sendMessage()
-                }
-            }
-            REQUEST_PHOTO -> data.data?.let { uploadPhoto(it) }
+        if (requestCode == REQUEST_PHOTO) {
+            data.data?.let { uploadPhoto(it) }
         }
     }
 
     private fun uploadPhoto(uri: Uri) {
         if (busy) return
+        if (liveMode) {
+            try { speechRecognizer?.cancel() } catch (_: Exception) {}
+            listening = false
+        }
         setBusy(true)
         replyText.text = "АНАЛИЗ ИЗОБРАЖЕНИЯ..."
         thread {
@@ -338,6 +458,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     replyText.text = "Не удалось проанализировать фото.\n${e.localizedMessage ?: "Ошибка"}"
                     setBusy(false)
                     reactor.setMood(ReactorView.MOOD_WARNING)
+                    if (liveMode) handler.postDelayed({ startListeningAgain() }, 900)
                 }
             } finally {
                 connection?.disconnect()
@@ -345,18 +466,93 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun cleanForSpeech(raw: String): String {
+        return raw
+            .replace(Regex("```[\\s\\S]*?```"), " ")
+            .replace(Regex("`([^`]*)`"), "$1")
+            .replace(Regex("\\*\\*(.*?)\\*\\*"), "$1")
+            .replace(Regex("__(.*?)__"), "$1")
+            .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s*"), "")
+            .replace(Regex("[*_~#]"), "")
+            .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+            .replace(Regex("(?m)^\\s*[-•>]\\s*"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun languageFor(text: String): Locale {
+        val lower = text.lowercase(Locale.ROOT)
+        val kazakhLetters = listOf('ә', 'ғ', 'қ', 'ң', 'ө', 'ұ', 'ү', 'һ', 'і')
+        if (kazakhLetters.any { lower.contains(it) }) return Locale("kk", "KZ")
+        val hasCyrillic = lower.any { it in 'а'..'я' || it == 'ё' }
+        return if (hasCyrillic) Locale("ru", "RU") else Locale.US
+    }
+
     private fun speakText(text: String) {
-        if (ttsReady && text.isNotBlank()) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
+        val clean = cleanForSpeech(text)
+        if (clean.isBlank()) {
+            if (liveMode) handler.postDelayed({ startListeningAgain() }, 300)
+            return
+        }
+        if (ttsReady) {
+            val locale = languageFor(text)
+            val result = tts?.setLanguage(locale)
+            if (result == TextToSpeech.LANG_MISSING_DATA ||
+                result == TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                tts?.setLanguage(Locale.getDefault())
+            }
+            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
+        } else if (liveMode) {
+            handler.postDelayed({ startListeningAgain() }, 700)
+        }
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             ttsReady = true
-            tts?.language = Locale("ru", "RU")
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+
+                override fun onDone(utteranceId: String?) {
+                    if (utteranceId == "jarvis_reply" && liveMode) {
+                        handler.post { startListeningAgain() }
+                    }
+                }
+
+                @Deprecated("Deprecated in API")
+                override fun onError(utteranceId: String?) {
+                    if (liveMode) handler.post { startListeningAgain() }
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    if (liveMode) handler.post { startListeningAgain() }
+                }
+            })
+            tts?.setLanguage(Locale("ru", "RU"))
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        if (liveMode) {
+            try { speechRecognizer?.cancel() } catch (_: Exception) {}
+            listening = false
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (liveMode && !busy) handler.postDelayed({ startListeningAgain() }, 500)
+    }
+
     override fun onDestroy() {
+        liveMode = false
+        handler.removeCallbacksAndMessages(null)
+        try {
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {}
+        speechRecognizer = null
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
@@ -404,7 +600,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             canvas.drawCircle(cx, cy, radius * 1.22f, paint)
             paint.alpha = 255
             paint.strokeWidth = 1f
-            val oval = RectF(cx - radius * 1.08f, cy - radius * 1.08f, cx + radius * 1.08f, cy + radius * 1.08f)
+            val oval = RectF(
+                cx - radius * 1.08f, cy - radius * 1.08f,
+                cx + radius * 1.08f, cy + radius * 1.08f
+            )
             canvas.drawArc(oval, rotation, 105f, false, paint)
             canvas.drawArc(oval, rotation + 180f, 65f, false, paint)
 
