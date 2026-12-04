@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -15,8 +16,6 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -28,14 +27,14 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
 import java.io.DataOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Locale
 import kotlin.concurrent.thread
 import kotlin.math.cos
 import kotlin.math.sin
 
-class MainActivity : Activity(), TextToSpeech.OnInitListener {
+class MainActivity : Activity() {
 
     companion object {
         private const val SERVER_URL = "https://jarvis-backend-production-7e2f9c5d.up.railway.app"
@@ -49,12 +48,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var reactor: ReactorView
     private lateinit var voiceButton: Button
 
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
     private var busy = false
     private var liveMode = false
     private var listening = false
     private var speechRecognizer: SpeechRecognizer? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var audioFile: File? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val bg = 0xFF03090E.toInt()
@@ -71,7 +70,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         )
-        tts = TextToSpeech(this, this)
         buildInterface()
     }
 
@@ -243,9 +241,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
                     override fun onRmsChanged(rmsdB: Float) {}
                     override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {
-                        listening = false
-                    }
+                    override fun onEndOfSpeech() { listening = false }
 
                     override fun onError(error: Int) {
                         listening = false
@@ -281,15 +277,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         try {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                // На совместимых устройствах разрешает автоматическое определение языка.
                 putExtra("android.speech.extra.LANGUAGE_DETECTION_ALLOWED", true)
                 putExtra("android.speech.extra.ENABLE_LANGUAGE_SWITCH", true)
             }
             speechRecognizer?.startListening(intent)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             listening = false
             if (liveMode) {
                 replyText.text = "Не удалось включить микрофон. Проверь разрешение."
@@ -306,7 +301,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             speechRecognizer?.stopListening()
             speechRecognizer?.cancel()
         } catch (_: Exception) {}
-        tts?.stop()
+        stopAudio()
         voiceButton.text = "ГОВОРИТЬ"
         replyText.text = "Голосовой разговор остановлен."
         reactor.setMood(ReactorView.MOOD_IDLE)
@@ -335,8 +330,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         setBusy(true)
 
         thread {
+            var conn: HttpURLConnection? = null
             try {
-                val conn = (URL("$SERVER_URL/chat").openConnection() as HttpURLConnection).apply {
+                conn = (URL("$SERVER_URL/chat").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 20000
                     readTimeout = 60000
@@ -345,14 +341,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
                 val payload = JSONObject().put("message", message).toString()
                 conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                val responseCode = conn.responseCode
-                val stream = if (responseCode in 200..299) conn.inputStream else conn.errorStream
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val body = stream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-                val json = JSONObject(body)
-                val answer = json.optString(
+                if (code !in 200..299) throw IllegalStateException("HTTP $code: $body")
+                val answer = JSONObject(body).optString(
                     "reply",
-                    json.optString("response", "Сервер вернул пустой ответ.")
+                    JSONObject(body).optString("response", "Сервер вернул пустой ответ.")
                 )
                 runOnUiThread {
                     replyText.text = answer
@@ -362,11 +357,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    replyText.text = "Не удалось подключиться к серверу.\nПроверь интернет и адрес Railway."
+                    replyText.text = "Не удалось подключиться к серверу.\n${e.localizedMessage ?: "Проверь интернет и Railway."}"
                     setBusy(false)
                     reactor.setMood(ReactorView.MOOD_WARNING)
                     if (liveMode) handler.postDelayed({ startListeningAgain() }, 900)
                 }
+            } finally {
+                conn?.disconnect()
             }
         }
     }
@@ -409,9 +406,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null) return
-        if (requestCode == REQUEST_PHOTO) {
-            data.data?.let { uploadPhoto(it) }
-        }
+        if (requestCode == REQUEST_PHOTO) data.data?.let { uploadPhoto(it) }
     }
 
     private fun uploadPhoto(uri: Uri) {
@@ -446,6 +441,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 val code = connection.responseCode
                 val stream = if (code in 200..299) connection.inputStream else connection.errorStream
                 val body = stream.bufferedReader().use { it.readText() }
+                if (code !in 200..299) throw IllegalStateException("HTTP $code")
                 val answer = JSONObject(body).optString("reply", "Не удалось распознать изображение.")
                 runOnUiThread {
                     replyText.text = answer
@@ -480,57 +476,100 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             .trim()
     }
 
-    private fun languageFor(text: String): Locale {
-        val lower = text.lowercase(Locale.ROOT)
-        val kazakhLetters = listOf('ә', 'ғ', 'қ', 'ң', 'ө', 'ұ', 'ү', 'һ', 'і')
-        if (kazakhLetters.any { lower.contains(it) }) return Locale("kk", "KZ")
-        val hasCyrillic = lower.any { it in 'а'..'я' || it == 'ё' }
-        return if (hasCyrillic) Locale("ru", "RU") else Locale.US
-    }
-
+    // ElevenLabs возвращает MP3 с сервера /speak.
     private fun speakText(text: String) {
         val clean = cleanForSpeech(text)
         if (clean.isBlank()) {
             if (liveMode) handler.postDelayed({ startListeningAgain() }, 300)
             return
         }
-        if (ttsReady) {
-            val locale = languageFor(text)
-            val result = tts?.setLanguage(locale)
-            if (result == TextToSpeech.LANG_MISSING_DATA ||
-                result == TextToSpeech.LANG_NOT_SUPPORTED
-            ) {
-                tts?.setLanguage(Locale.getDefault())
+
+        stopAudio()
+        replyText.text = text
+        reactor.setMood(ReactorView.MOOD_HAPPY)
+
+        thread {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL("$SERVER_URL/speak").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 20000
+                    readTimeout = 90000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Accept", "audio/mpeg")
+                }
+                val payload = JSONObject().put("text", clean).toString()
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val errorBody = (conn.errorStream ?: conn.inputStream)
+                        .bufferedReader().use { it.readText() }
+                    throw IllegalStateException("ElevenLabs HTTP $code: $errorBody")
+                }
+
+                val file = File(cacheDir, "jarvis_voice_${System.currentTimeMillis()}.mp3")
+                conn.inputStream.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) {
+                        file.delete()
+                    } else {
+                        playAudio(file)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    replyText.text = "Ответ готов, но голос ElevenLabs недоступен.\nПроверь ELEVENLABS_API_KEY в Railway."
+                    reactor.setMood(ReactorView.MOOD_WARNING)
+                    if (liveMode) handler.postDelayed({ startListeningAgain() }, 900)
+                }
+            } finally {
+                conn?.disconnect()
             }
-            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
-        } else if (liveMode) {
-            handler.postDelayed({ startListeningAgain() }, 700)
         }
     }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            ttsReady = true
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
-
-                override fun onDone(utteranceId: String?) {
-                    if (utteranceId == "jarvis_reply" && liveMode) {
-                        handler.post { startListeningAgain() }
-                    }
+    private fun playAudio(file: File) {
+        stopAudio()
+        audioFile = file
+        try {
+            mediaPlayer = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnCompletionListener {
+                    stopAudio()
+                    reactor.setMood(ReactorView.MOOD_INTEREST)
+                    if (liveMode) handler.postDelayed({ startListeningAgain() }, 350)
                 }
-
-                @Deprecated("Deprecated in API")
-                override fun onError(utteranceId: String?) {
-                    if (liveMode) handler.post { startListeningAgain() }
+                setOnErrorListener { _, _, _ ->
+                    stopAudio()
+                    replyText.text = "Не удалось воспроизвести голос ElevenLabs."
+                    reactor.setMood(ReactorView.MOOD_WARNING)
+                    if (liveMode) handler.postDelayed({ startListeningAgain() }, 700)
+                    true
                 }
-
-                override fun onError(utteranceId: String?, errorCode: Int) {
-                    if (liveMode) handler.post { startListeningAgain() }
-                }
-            })
-            tts?.setLanguage(Locale("ru", "RU"))
+                prepare()
+                start()
+            }
+        } catch (e: Exception) {
+            stopAudio()
+            replyText.text = "Ошибка воспроизведения аудио: ${e.localizedMessage ?: "MP3"}"
+            reactor.setMood(ReactorView.MOOD_WARNING)
+            if (liveMode) handler.postDelayed({ startListeningAgain() }, 700)
         }
+    }
+
+    private fun stopAudio() {
+        try {
+            mediaPlayer?.setOnCompletionListener(null)
+            mediaPlayer?.setOnErrorListener(null)
+            mediaPlayer?.stop()
+        } catch (_: Exception) {}
+        try { mediaPlayer?.release() } catch (_: Exception) {}
+        mediaPlayer = null
+        audioFile?.delete()
+        audioFile = null
     }
 
     override fun onPause() {
@@ -543,18 +582,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
-        if (liveMode && !busy) handler.postDelayed({ startListeningAgain() }, 500)
+        if (liveMode && !busy && mediaPlayer == null) {
+            handler.postDelayed({ startListeningAgain() }, 500)
+        }
     }
 
     override fun onDestroy() {
         liveMode = false
         handler.removeCallbacksAndMessages(null)
-        try {
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {}
+        try { speechRecognizer?.destroy() } catch (_: Exception) {}
         speechRecognizer = null
-        tts?.stop()
-        tts?.shutdown()
+        stopAudio()
         super.onDestroy()
     }
 
