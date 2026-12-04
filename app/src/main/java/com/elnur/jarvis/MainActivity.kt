@@ -134,10 +134,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         input = EditText(this).apply {
             hint = "Введите команду..."
-            hintTextColor = 0xFF62818B.toInt()
+            setHintTextColor(0xFF62818B.toInt())
             setTextColor(white)
             textSize = 16f
-            singleLine = true
+            isSingleLine = true
             setPadding(dp(12), 0, dp(12), 0)
             setBackgroundColor(0xFF0A202B.toInt())
         }
