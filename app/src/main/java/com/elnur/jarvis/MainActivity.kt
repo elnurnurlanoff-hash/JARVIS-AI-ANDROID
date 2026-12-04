@@ -1,4 +1,3 @@
-
 package com.elnur.jarvis
 
 import android.Manifest
@@ -299,10 +298,9 @@ class MainActivity : Activity() {
         )
     }
 
-    // ОТКРЫТИЕ ПРИЛОЖЕНИЙ ПО ГОЛОСОВОЙ КОМАНДЕ
+    // ОТКРЫТИЕ ПРИЛОЖЕНИЙ
 
     private fun openAppCommand(message: String): Boolean {
-
         val command = message.lowercase()
             .replace(Regex("[,!?]"), "")
             .trim()
@@ -317,22 +315,16 @@ class MainActivity : Activity() {
             "youtube" to "com.google.android.youtube",
             "ютуб" to "com.google.android.youtube",
             "you tube" to "com.google.android.youtube",
-
             "whatsapp" to "com.whatsapp",
             "ватсап" to "com.whatsapp",
-
             "telegram" to "org.telegram.messenger",
             "телеграм" to "org.telegram.messenger",
-
             "instagram" to "com.instagram.android",
             "инстаграм" to "com.instagram.android",
-
             "tiktok" to "com.zhiliaoapp.musically",
             "тикток" to "com.zhiliaoapp.musically",
-
             "chrome" to "com.android.chrome",
             "хром" to "com.android.chrome",
-
             "roblox" to "com.roblox.client",
             "роблокс" to "com.roblox.client"
         )
@@ -377,7 +369,6 @@ class MainActivity : Activity() {
         }
 
         replyText.text = "ОТКРЫВАЮ: $appName"
-
         speakText("Открываю $appName")
 
         handler.postDelayed({
@@ -389,6 +380,10 @@ class MainActivity : Activity() {
                     "Не удалось открыть приложение",
                     Toast.LENGTH_SHORT
                 ).show()
+
+                if (liveMode) {
+                    startListeningAgain()
+                }
             }
         }, 2500)
 
@@ -428,7 +423,7 @@ class MainActivity : Activity() {
     private fun startLiveConversation() {
         liveMode = true
         voiceButton.text = "СТОП"
-        replyText.text = "СЛУШАЮ... СКАЖИТЕ «ДЖАРВИС»"
+        replyText.text = "СЛУШАЮ... ГОВОРИТЕ"
         reactor.setMood(ReactorView.MOOD_INTEREST)
 
         if (speechRecognizer == null) {
@@ -444,8 +439,7 @@ class MainActivity : Activity() {
                                 listening = true
 
                                 if (liveMode && !busy) {
-                                    replyText.text =
-                                        "СЛУШАЮ... СКАЖИТЕ «ДЖАРВИС»"
+                                    replyText.text = "СЛУШАЮ... ГОВОРИТЕ"
                                 }
                             }
 
@@ -475,6 +469,8 @@ class MainActivity : Activity() {
                                 }
                             }
 
+                            // РАСПОЗНАВАНИЕ БЕЗ СЛОВА-ДЖАРВИС
+
                             override fun onResults(results: Bundle?) {
                                 listening = false
 
@@ -486,33 +482,8 @@ class MainActivity : Activity() {
                                     ?.trim()
 
                                 if (!spoken.isNullOrBlank() && liveMode) {
-
-                                    val startsWithWakeWord = Regex(
-                                        "^\\s*(джарвис|jarvis)",
-                                        RegexOption.IGNORE_CASE
-                                    ).containsMatchIn(spoken)
-
-                                    if (startsWithWakeWord) {
-
-                                        val command = spoken.replaceFirst(
-                                            Regex(
-                                                "(?i)^\\s*(джарвис|jarvis)[,.!?\\s]*"
-                                            ),
-                                            ""
-                                        ).trim()
-
-                                        if (command.isEmpty()) {
-                                            replyText.text = "Слушаю, сэр."
-                                            speakText("Слушаю, сэр.")
-                                        } else {
-                                            input.setText(command)
-                                            sendMessage()
-                                        }
-
-                                    } else {
-                                        startListeningAgain()
-                                    }
-
+                                    input.setText(spoken)
+                                    sendMessage()
                                 } else if (liveMode && !busy) {
                                     startListeningAgain()
                                 }
@@ -548,7 +519,7 @@ class MainActivity : Activity() {
 
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE,
-                    java.util.Locale.getDefault().toLanguageTag()
+                    "ru-RU"
                 )
 
                 putExtra(
@@ -559,16 +530,6 @@ class MainActivity : Activity() {
                 putExtra(
                     RecognizerIntent.EXTRA_MAX_RESULTS,
                     3
-                )
-
-                putExtra(
-                    "android.speech.extra.LANGUAGE_DETECTION_ALLOWED",
-                    true
-                )
-
-                putExtra(
-                    "android.speech.extra.ENABLE_LANGUAGE_SWITCH",
-                    true
                 )
             }
 
