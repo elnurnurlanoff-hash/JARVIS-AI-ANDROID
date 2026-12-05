@@ -1,3 +1,4 @@
+
 package com.elnur.jarvis
 
 import android.Manifest
@@ -12,18 +13,19 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
-import android.view.View
 import android.widget.*
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
-import java.util.*
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private lateinit var status: TextView
     private lateinit var reply: TextView
     private lateinit var input: EditText
     private lateinit var tts: TextToSpeech
+
     private var speech: SpeechRecognizer? = null
 
     private val blue = Color.rgb(0, 210, 255)
@@ -32,18 +34,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        window.statusBarColor = dark
+        window.navigationBarColor = dark
+
         tts = TextToSpeech(this, this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(24, 35, 24, 24)
+            setPadding(24, 30, 24, 24)
             setBackgroundColor(dark)
         }
 
         val title = TextView(this).apply {
-            text = "J.A.R.V.I.S"
-            textSize = 32f
+            text = "JARVIS"
+            textSize = 34f
             setTextColor(blue)
             gravity = Gravity.CENTER
         }
@@ -65,8 +70,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         reply = TextView(this).apply {
-            text = "ДОБРО ПОЖАЛОВАТЬ, СЭР"
-            textSize = 16f
+            text = "ДОБРО ПОЖАЛОВАТЬ"
+            textSize = 17f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             setPadding(10, 20, 10, 25)
@@ -89,6 +94,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         root.addView(status)
         root.addView(reactor)
         root.addView(reply)
+
         root.addView(input, LinearLayout.LayoutParams(
             -1, -2
         ))
@@ -136,8 +142,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun speak(message: String) {
         reply.text = message
+
         if (::tts.isInitialized) {
-            tts.speak(message, TextToSpeech.QUEUE_FLUSH, null, "jarvis")
+            tts.speak(
+                message,
+                TextToSpeech.QUEUE_FLUSH,
+                null,
+                "jarvis"
+            )
         }
     }
 
@@ -155,7 +167,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         if (missing.isNotEmpty()) {
             ActivityCompat.requestPermissions(
-                this, missing.toTypedArray(), 100
+                this,
+                missing.toTypedArray(),
+                100
             )
         }
     }
@@ -167,7 +181,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         if (ActivityCompat.checkSelfPermission(
-                this, Manifest.permission.RECORD_AUDIO
+                this,
+                Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissionsIfNeeded()
@@ -177,41 +192,52 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         speech?.destroy()
         speech = SpeechRecognizer.createSpeechRecognizer(this)
 
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        val intent = Intent(
+            RecognizerIntent.ACTION_RECOGNIZE_SPEECH
+        ).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE,
+                "ru-RU"
+            )
         }
 
-        speech?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                status.text = "LISTENING..."
-            }
+        speech?.setRecognitionListener(
+            object : RecognitionListener {
 
-            override fun onResults(results: Bundle?) {
-                status.text = "SYSTEM ONLINE"
-                val words = results?.getStringArrayList(
-                    SpeechRecognizer.RESULTS_RECOGNITION
-                )
-                val command = words?.firstOrNull().orEmpty()
-                input.setText(command)
-                handleCommand(command)
-            }
+                override fun onReadyForSpeech(params: Bundle?) {
+                    status.text = "LISTENING..."
+                }
 
-            override fun onError(error: Int) {
-                status.text = "SYSTEM ONLINE"
-                speak("Не удалось распознать команду")
-            }
+                override fun onResults(results: Bundle?) {
+                    status.text = "SYSTEM ONLINE"
 
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
+                    val words = results?.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION
+                    )
+
+                    val command = words?.firstOrNull().orEmpty()
+
+                    input.setText(command)
+                    handleCommand(command)
+                }
+
+                override fun onError(error: Int) {
+                    status.text = "SYSTEM ONLINE"
+                    speak("Не удалось распознать команду")
+                }
+
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            }
+        )
 
         speech?.startListening(intent)
     }
@@ -229,7 +255,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             command.contains("ватсап") -> openWhatsApp()
 
             command.contains("привет") ->
-                speak("Здравствуйте. Система JARVIS готова к работе.")
+                speak("Здравствуйте. Система JARVIS готова.")
 
             else -> {
                 if (!openAppCommand(message)) {
@@ -241,7 +267,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun showCalendar() {
         if (ActivityCompat.checkSelfPermission(
-                this, Manifest.permission.READ_CALENDAR
+                this,
+                Manifest.permission.READ_CALENDAR
             ) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissionsIfNeeded()
@@ -251,6 +278,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         try {
             val now = System.currentTimeMillis()
+
             val cursor = contentResolver.query(
                 CalendarContract.Events.CONTENT_URI,
                 arrayOf(
@@ -268,8 +296,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 while (it.moveToNext() && events.size < 5) {
                     val name = it.getString(0) ?: "Без названия"
                     val date = it.getLong(1)
-                    val formatted = java.text.SimpleDateFormat(
-                        "dd.MM HH:mm", Locale.getDefault()
+
+                    val formatted = SimpleDateFormat(
+                        "dd.MM HH:mm",
+                        Locale.getDefault()
                     ).format(Date(date))
 
                     events.add("$formatted — $name")
@@ -281,6 +311,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             } else {
                 reply.text = "ВАШ КАЛЕНДАРЬ:\n\n" +
                     events.joinToString("\n")
+
                 speak("Вот ваши ближайшие события")
             }
 
@@ -292,7 +323,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun addCalendarEvent() {
         val intent = Intent(Intent.ACTION_INSERT).apply {
             data = CalendarContract.Events.CONTENT_URI
-            putExtra(CalendarContract.Events.TITLE, "Новое событие")
+            putExtra(
+                CalendarContract.Events.TITLE,
+                "Новое событие"
+            )
         }
 
         try {
@@ -318,13 +352,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun openAppCommand(message: String): Boolean {
         val command = message.lowercase(Locale.ROOT)
             .replace("ё", "е")
+            .replace(Regex("[,!?.,]"), "")
+            .trim()
+            .removePrefix("джарвис ")
+            .removePrefix("jarvis ")
             .trim()
 
         val aliases = mapOf(
             "youtube" to "com.google.android.youtube",
             "ютуб" to "com.google.android.youtube",
-            "телеграм" to "org.telegram.messenger",
+            "ютубе" to "com.google.android.youtube",
             "telegram" to "org.telegram.messenger",
+            "телеграм" to "org.telegram.messenger",
             "instagram" to "com.instagram.android",
             "инстаграм" to "com.instagram.android",
             "tiktok" to "com.zhiliaoapp.musically",
@@ -335,16 +374,38 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "роблокс" to "com.roblox.client"
         )
 
-        val target = command
-            .removePrefix("открой ")
-            .removePrefix("запусти ")
-            .removePrefix("включи ")
-            .removePrefix("open ")
-            .trim()
+        val prefixes = listOf(
+            "открой ",
+            "открывай ",
+            "запусти ",
+            "включи ",
+            "open ",
+            "launch ",
+            "start "
+        )
 
-        val packageName = aliases[target] ?: return false
-        val launchIntent = packageManager
-            .getLaunchIntentForPackage(packageName)
+        var target = command
+        var isCommand = false
+
+        for (prefix in prefixes) {
+            if (target.startsWith(prefix)) {
+                target = target.removePrefix(prefix).trim()
+                isCommand = true
+                break
+            }
+        }
+
+        if (!isCommand || target.isBlank()) return false
+
+        val packageName = aliases[target]
+
+        if (packageName == null) {
+            speak("Пока не знаю это приложение: $target")
+            return true
+        }
+
+        val launchIntent =
+            packageManager.getLaunchIntentForPackage(packageName)
 
         if (launchIntent == null) {
             speak("Приложение не установлено")
@@ -352,16 +413,24 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         speak("Открываю $target")
-        startActivity(launchIntent)
+
+        try {
+            startActivity(launchIntent)
+        } catch (e: Exception) {
+            speak("Не удалось открыть приложение")
+        }
+
         return true
     }
 
     override fun onDestroy() {
         speech?.destroy()
+
         if (::tts.isInitialized) {
             tts.stop()
             tts.shutdown()
         }
+
         super.onDestroy()
     }
 }
